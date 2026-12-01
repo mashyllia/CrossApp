@@ -41,6 +41,11 @@ switch (command)
         RunDeferredDemo(service);
         break;
 
+    case "report-bench":
+        var bench = ReportService.BenchmarkHundredThousand();
+        Console.WriteLine($"100 000 записів | З проміжними ToList(): {bench.WithToListMs} мс | Без зайвих ToList(): {bench.WithoutIntermediateToListMs} мс");
+        break;
+
     default:
         Console.WriteLine("Доступні команди: report-top | report-low | report-groups | report-sum | demo-deferred");
         break;
