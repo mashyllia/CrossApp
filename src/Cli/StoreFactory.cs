@@ -15,7 +15,7 @@ public static class StoreFactory
 
         IOrderStore store = useFile
             ? new FileOrderStore(dataPath)
-            : new InMemoryOrderStore(SampleData.Orders());
+            : new InMemoryOrderStore(SampleData.Orders()); // тренарний
 
         return useCache ? new CachingOrderStore(store) : store;
     }

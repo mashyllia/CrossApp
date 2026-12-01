@@ -1,103 +1,76 @@
-﻿using Core;
+﻿using Cli;
 using Core.Abstractions;
-using Core.Events;
+using Core.Domain;
+using Core.Reports;
 using Core.Services;
-using Core.Storage;
-using Cli.Notifications;
-using Core.Import;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
-bool useFile = args.Contains("--file");
-string dataPath = Path.Combine(AppContext.BaseDirectory, "data", "orders.json");
-
-IOrderStore store = useFile
-    ? new FileOrderStore(dataPath)
-    : new InMemoryOrderStore(SampleData.Orders());
-
+IOrderStore store = StoreFactory.Create(args);
 var service = new OrderService(store);
 
-// Крок 3. Налаштування логування та перший підписник (локальний метод)
-string logPath = Path.Combine(AppContext.BaseDirectory, "logs", "app.log");
-Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
+var items = service.All();
+var command = args.FirstOrDefault(a => !a.StartsWith("--")) ?? "report-top";
 
-void OnOrderChanged(object? sender, OrderChangedEventArgs e)
+switch (command)
 {
-    string line = $"{e.At:HH:mm:ss} {e.Kind,-15} {e.OrderId} | позицій: {e.LinesCount,2} -> сума: {e.Total,10:F2} грн";
-    Console.WriteLine(line);
-    File.AppendAllText(logPath, line + Environment.NewLine);
+    case "report-top":
+        Console.WriteLine("=== Топ-5 замовлень за сумою ===");
+        Print(ReportService.TopByTotal(items, 5));
+        break;
+
+    case "report-low":
+        Console.WriteLine("=== Замовлення на суму менше 2000 грн ===");
+        Print(ReportService.LowOrders(items, 2000m));
+        break;
+
+    case "report-groups":
+        Console.WriteLine("=== Підсумки за статусами замовлень ===");
+        foreach (var g in ReportService.ByStatus(items))
+        {
+            Console.WriteLine($"  {g.Key,-12} позицій: {g.Count,3}   сумарно: {g.TotalQuantity,8}");
+        }
+        break;
+
+    case "report-sum":
+        var t = ReportService.Totals(items);
+        Console.WriteLine($"Позицій: {t.Items}, всього: {t.Total:F2} грн, середнє: {t.Average:F2} грн, макс: {t.Max:F2} грн");
+        break;
+
+    case "demo-deferred":
+        RunDeferredDemo(service);
+        break;
+
+    default:
+        Console.WriteLine("Доступні команди: report-top | report-low | report-groups | report-sum | demo-deferred");
+        break;
 }
 
-service.Changed += OnOrderChanged;
-
-// Крок 4. Другий підписник — лямбда із замиканням над лічильником
-int changes = 0;
-service.Changed += (_, _) => changes++;
-
-// Крок 5. Сценарій змін та відписка
-Console.WriteLine("=== Сценарій 1: Робота з подіями та відписка ===");
-var created = service.CreateOrder("CUST-77");
-service.AddLine(created.Id, "P-001", "Ноутбук Apple MacBook Air", 39999.00m, 1);
-service.AddLine(created.Id, "P-002", "Миша бездротова", 1200.50m, 2);
-
-Console.WriteLine($"Подій отримано: {changes}");
-
-// Відписуємо консольно-файловий логер; лямбда-лічильник залишається підписаною
-service.Changed -= OnOrderChanged;
-
-service.Confirm(created.Id); // тиха операція для логера, але лічильник зросте
-Console.WriteLine($"Подій отримано після відписки логера: {changes}");
-Console.WriteLine();
-
-// Крок 6. Сценарій відмови (інваріанти захищають від подій)
-Console.WriteLine("=== Сценарій 2: Порушення інваріантів (події не виникають) ===");
-try
+static void Print(IReadOnlyList<StockLine> lines)
 {
-    service.AddLine(created.Id, "P-003", "Монітор", 14500.00m, -5);
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"[Очікувана помилка] {ex.GetType().Name}: {ex.Message}");
+    foreach (var l in lines)
+    {
+        Console.WriteLine($"  {l.Sku,-10} {l.Name,-10} {l.Quantity,8}   [{l.Unit}]");
+    }
 }
 
-try
+static void RunDeferredDemo(OrderService service)
 {
-    service.Confirm("ORD-NON-EXISTENT");
-}
-catch (Exception ex)
-{
-    Console.WriteLine($"[Очікувана помилка] {ex.GetType().Name}: {ex.Message}");
-}
+    Console.WriteLine("=== Демонстрація відкладеного виконання LINQ ===");
+    var source = service.All().ToList();
 
-Console.WriteLine($"Подій після невдалих спроб (має не змінитися): {changes}");
-Console.WriteLine();
+    var query = source.Where(o => o.Total < 2000m);
 
-// Крок 7. Використання Func<Order, bool> замість події для отримання даних
-Console.WriteLine("=== Сценарій 3: Пошук через Func<Order, bool> (сума > 5000 грн) ===");
-var expensiveOrders = service.FindAll(o => o.Total > 5000m);
-foreach (var o in expensiveOrders)
-{
-    Console.WriteLine($"  {o.Id,-10} | Клієнт: {o.CustomerId,-8} | Статус: {o.Status,-10} | Сума: {o.Total,10:F2} грн");
-}
+    Console.WriteLine($"Малих замовлень (< 2000 грн) до змін: {query.Count()}");
 
-Console.WriteLine();
-Console.WriteLine("=== Додаткове завдання 1: INotificationSink через ручний DI ===");
-INotificationSink sink = args.Contains("--file-sink")
-    ? new FileSink(logPath)
-    : new ConsoleSink();
+    var extra = Order.Create("ORD-999", "CUST-99");
+    extra.AddLine("P-005", "Кабель USB-C", 450.00m, 1);
+    source.Add(extra);
 
-var diService = new OrderService(store, sink);
-var diOrder = diService.CreateOrder("CUST-88");
-diService.AddLine(diOrder.Id, "P-005", "Кабель USB-C", 450.00m, 3);
+    Console.WriteLine($"Малих замовлень (< 2000 грн) після змін: {query.Count()}");
 
-Console.WriteLine();
-Console.WriteLine("=== Додаткове завдання 2: Action<string> при імпорті CSV ===");
-string csvPath = Path.Combine("data", "sample.csv");
-if (File.Exists(csvPath))
-{
-    var importResult = ProductCsvImporter.Load(
-        csvPath,
-        onSkipped: reason => Console.WriteLine($"  [Пропущено під час імпорту] {reason}")
-    );
-    Console.WriteLine($"Успішно імпортовано товарів: {importResult.Items.Count}");
+    var snapshot = query.ToList();
+    source.Clear();
+
+    Console.WriteLine($"У матеріалізованому знімку лишилось: {snapshot.Count}");
 }
